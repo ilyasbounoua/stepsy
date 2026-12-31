@@ -164,8 +164,17 @@ internal class MotionService : Service() {
             val delta = deltaFresh(value)
             if (mCachedVehicleFilter && activityRecognitionManager.isInVehicle) return
 
+            // Roll over first, so steps are never added to a day that has already ended
+            if (Util.todayDateString() != mCurrentDate) handleStepUpdate()
+
+            val eventMs = eventTimeMs(eventTimestamp)
+            if (delta > 0 && Util.label(eventMs) < mCurrentDate) {
+                addToPastDay(eventMs, delta)
+                return
+            }
+
             mTodaysSteps += delta
-            if (delta > 0 && mCachedHourly == true) recordSlot(eventTimestamp, delta)
+            if (delta > 0 && mCachedHourly == true) recordSlot(eventMs, delta)
             checkMilestones()
 
             val target = mCachedDailyTarget
@@ -557,6 +566,10 @@ internal class MotionService : Service() {
                 handleStepUpdate()
                 recalcBaseTotal()
                 checkMilestones()
+                // Fetch steps still waiting in the sensor; at the day change this keeps them on the right day
+                if (!it.hasExtra(KEY_STEPS) && !isCountingPaused && ::mListener.isInitialized) {
+                    mSensorManager?.flush(mListener)
+                }
             }
 
             if (it.hasExtra("MANUAL_STEP_COUNT_CHANGE")) {
@@ -732,10 +745,38 @@ internal class MotionService : Service() {
         }
     }
 
-    private fun recordSlot(eventTimestampNanos: Long, delta: Int) {
+    private fun eventTimeMs(eventTimestampNanos: Long): Long {
         val now = System.currentTimeMillis()
         val age = (SystemClock.elapsedRealtimeNanos() - eventTimestampNanos) / 1_000_000L
-        val eventMs = if (age < 0 || age > MAX_EVENT_AGE_MS) now else now - age
+        return if (age < 0 || age > MAX_EVENT_AGE_MS) now else now - age
+    }
+
+    /** Credits steps delivered after the day change to the day they were taken on. */
+    private fun addToPastDay(eventMs: Long, delta: Int) {
+        if (mImportHold) return
+        val day = Util.label(eventMs)
+        val db = Database.getInstance(this)
+        db.addEntry(day, db.getSumSteps(day, day) + delta)
+
+        if (mCachedHourly == true) {
+            val (date, minute) = Util.dateAndMinuteFor(eventMs)
+            val slot = when {
+                date == day -> (minute / Database.SLOT_MINUTES).coerceIn(0, Database.SLOT_COUNT - 1)
+                date > day  -> Database.SLOT_COUNT - 1
+                else        -> 0
+            }
+            runCatching {
+                val slots = db.loadSlots(day)
+                slots[slot] += delta
+                db.saveSlots(day, slots, 1L shl slot)
+            }.onFailure { Log.w(TAG, "Failed to save hourly slots", it) }
+        }
+
+        recalcBaseTotal()
+        checkMilestones()
+    }
+
+    private fun recordSlot(eventMs: Long, delta: Int) {
         val slot = slotFor(eventMs)
         mSlots[slot] += delta
         mSlotDirty = mSlotDirty or (1L shl slot)
