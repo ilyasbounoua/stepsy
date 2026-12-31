@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.hardware.Sensor
@@ -141,6 +143,7 @@ internal class MotionService : Service() {
                 }
 
                 sensorManager.registerListener(mListener, mStepSensor, SensorManager.SENSOR_DELAY_UI, 1000000, handler)
+                registerReceiver(screenOnReceiver, IntentFilter(Intent.ACTION_SCREEN_ON), null, handler)
             } else {
                 stopSelf()
                 return@post
@@ -567,9 +570,7 @@ internal class MotionService : Service() {
                 recalcBaseTotal()
                 checkMilestones()
                 // Fetch steps still waiting in the sensor; at the day change this keeps them on the right day
-                if (!it.hasExtra(KEY_STEPS) && !isCountingPaused && ::mListener.isInitialized) {
-                    mSensorManager?.flush(mListener)
-                }
+                if (!it.hasExtra(KEY_STEPS)) flushSensor()
             }
 
             if (it.hasExtra("MANUAL_STEP_COUNT_CHANGE")) {
@@ -745,6 +746,15 @@ internal class MotionService : Service() {
         }
     }
 
+    // Brings the widgets and notification up to date after a walk with the screen off
+    private val screenOnReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = flushSensor()
+    }
+
+    private fun flushSensor() {
+        if (!isCountingPaused && ::mListener.isInitialized) mSensorManager?.flush(mListener)
+    }
+
     private fun eventTimeMs(eventTimestampNanos: Long): Long {
         val now = System.currentTimeMillis()
         val age = (SystemClock.elapsedRealtimeNanos() - eventTimestampNanos) / 1_000_000L
@@ -851,6 +861,7 @@ internal class MotionService : Service() {
         stopTimedPauseMonitoring()
         MidnightResetReceiver.cancelMidnightAlarm(this)
         if (::mListener.isInitialized) mSensorManager?.unregisterListener(mListener)
+        runCatching { unregisterReceiver(screenOnReceiver) }
         if (::activityRecognitionManager.isInitialized) activityRecognitionManager.stop()
         if (::handler.isInitialized) handler.removeCallbacksAndMessages(null)
         if (::serviceThread.isInitialized) serviceThread.quitSafely()
