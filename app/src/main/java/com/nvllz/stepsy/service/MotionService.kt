@@ -252,7 +252,6 @@ internal class MotionService : Service() {
             val isNewDay = existingSteps == 0
 
             mTodaysSteps = existingSteps
-            mLastSteps = -1
 
             if (todayStr > mCurrentDate) {
                 if (isNewDay) {
@@ -540,7 +539,9 @@ internal class MotionService : Service() {
                 mTodaysSteps = it.getIntExtra(KEY_STEPS, mTodaysSteps)
                 val dateExtra = it.getStringExtra(KEY_DATE)
                 if (!dateExtra.isNullOrEmpty()) mCurrentDate = dateExtra
-                mLastSteps = -1
+                // A plain refresh (app opened, day change) must keep the sensor baseline, otherwise
+                // steps the sensor hasn't delivered yet (e.g. taken with the screen off) are lost.
+                if (it.hasExtra(KEY_STEPS) || isCountingPaused) mLastSteps = -1
                 if (it.hasExtra(KEY_STEPS)) {
                     mImportHold = false
                 }
